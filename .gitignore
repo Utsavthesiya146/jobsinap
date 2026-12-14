@@ -55,4 +55,5 @@ android/key.properties
 *.p12
 *.p8
 *.mobileprovision
+*.base64.txt
 ios/ExportOptions.plist

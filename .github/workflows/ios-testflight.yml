@@ -47,11 +47,13 @@ jobs:
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           ASC_KEY_BASE64: ${{ secrets.ASC_KEY_BASE64 }}
         run: |
-          if [ -n "$APPLE_TEAM_ID" ] && [ -n "$ASC_KEY_ID" ] && [ -n "$ASC_ISSUER_ID" ] && [ -n "$ASC_KEY_BASE64" ]; then
+          TEAM_ID="${APPLE_TEAM_ID:-VX698YBG86}"
+          echo "team_id=$TEAM_ID" >> "$GITHUB_OUTPUT"
+          if [ -n "$ASC_KEY_ID" ] && [ -n "$ASC_ISSUER_ID" ] && [ -n "$ASC_KEY_BASE64" ]; then
             echo "ready=true" >> "$GITHUB_OUTPUT"
           else
             echo "ready=false" >> "$GITHUB_OUTPUT"
-            echo "Skipping TestFlight upload: add APPLE_TEAM_ID, ASC_KEY_ID, ASC_ISSUER_ID, and ASC_KEY_BASE64 in GitHub Secrets first."
+            echo "Skipping TestFlight upload: add ASC_KEY_ID, ASC_ISSUER_ID, and ASC_KEY_BASE64 in GitHub Secrets first."
           fi
 
       - name: Checkout repository
@@ -132,7 +134,7 @@ jobs:
       - name: Build & Archive iOS App
         if: steps.check.outputs.ready == 'true'
         env:
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_TEAM_ID: ${{ steps.check.outputs.team_id }}
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           SIGN_MODE: ${{ steps.signing.outputs.mode }}
@@ -141,15 +143,12 @@ jobs:
         run: |
           flutter build ios --release --no-codesign --build-number="$BUILD_NUM"
           if [ "$SIGN_MODE" = "manual" ]; then
+            python3 -c 'import os, pathlib, re; p = pathlib.Path("ios/Runner.xcodeproj/project.pbxproj"); txt = p.read_text(); block = "/* Release */ = {\n\t\t\tisa = XCBuildConfiguration;\n\t\t\tbaseConfigurationReference = 7AFA3C8E1D35360C0083082E /* Release.xcconfig */;\n\t\t\tbuildSettings = {"; repl = block + "\n\t\t\t\tCODE_SIGN_IDENTITY = \"Apple Distribution\";\n\t\t\t\tCODE_SIGN_STYLE = Manual;\n\t\t\t\tPROVISIONING_PROFILE_SPECIFIER = \"" + os.environ["PROFILE_NAME"] + "\";"; assert block in txt, "Release block not found"; p.write_text(txt.replace(block, repl, 1))'
             xcodebuild -workspace ios/Runner.xcworkspace \
               -scheme Runner \
               -configuration Release \
               -sdk iphoneos \
               -archivePath "$RUNNER_TEMP/Runner.xcarchive" \
-              DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
-              CODE_SIGN_STYLE=Manual \
-              PROVISIONING_PROFILE_SPECIFIER="$PROFILE_NAME" \
-              CODE_SIGN_IDENTITY="Apple Distribution" \
               archive
           else
             xcodebuild -workspace ios/Runner.xcworkspace \
@@ -169,7 +168,7 @@ jobs:
       - name: Export IPA
         if: steps.check.outputs.ready == 'true'
         env:
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_TEAM_ID: ${{ steps.check.outputs.team_id }}
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           PROFILE_NAME: ${{ steps.signing.outputs.profile_name }}
