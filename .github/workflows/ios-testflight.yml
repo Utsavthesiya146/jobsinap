@@ -37,25 +37,43 @@ jobs:
     name: Build iOS IPA & Upload to TestFlight
     needs: analyze-and-test
     runs-on: macos-latest
-    if: ${{ secrets.ASC_KEY_ID != '' && secrets.ASC_ISSUER_ID != '' && secrets.ASC_KEY_BASE64 != '' && secrets.APPLE_TEAM_ID != '' }}
 
     steps:
+      - name: Check App Store Connect secrets
+        id: check
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_BASE64: ${{ secrets.ASC_KEY_BASE64 }}
+        run: |
+          if [ -n "$APPLE_TEAM_ID" ] && [ -n "$ASC_KEY_ID" ] && [ -n "$ASC_ISSUER_ID" ] && [ -n "$ASC_KEY_BASE64" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "Skipping TestFlight upload: add APPLE_TEAM_ID, ASC_KEY_ID, ASC_ISSUER_ID, and ASC_KEY_BASE64 in GitHub Secrets first."
+          fi
+
       - name: Checkout repository
+        if: steps.check.outputs.ready == 'true'
         uses: actions/checkout@v4
 
       - name: Setup Flutter
+        if: steps.check.outputs.ready == 'true'
         uses: subosito/flutter-action@v2
         with:
           channel: stable
           cache: true
 
       - name: Install Flutter dependencies & CocoaPods
+        if: steps.check.outputs.ready == 'true'
         run: |
           flutter pub get
           cd ios
           pod install --repo-update
 
       - name: Install App Store Connect API Key
+        if: steps.check.outputs.ready == 'true'
         env:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_KEY_BASE64: ${{ secrets.ASC_KEY_BASE64 }}
@@ -64,6 +82,7 @@ jobs:
           printf "%s" "$ASC_KEY_BASE64" | base64 --decode > "$HOME/.appstoreconnect/private_keys/AuthKey_${ASC_KEY_ID}.p8"
 
       - name: Configure manual signing if P12 and Provisioning Profile are provided
+        if: steps.check.outputs.ready == 'true'
         id: signing
         env:
           IOS_DIST_CERT_P12_BASE64: ${{ secrets.IOS_DIST_CERT_P12_BASE64 }}
@@ -97,10 +116,13 @@ jobs:
           fi
 
       - name: Determine build number
+        if: steps.check.outputs.ready == 'true'
         id: version
+        env:
+          INPUT_BUILD_NUMBER: ${{ inputs.build_number }}
         run: |
-          if [ -n "${{ github.event.inputs.build_number }}" ]; then
-            BUILD_NUM="${{ github.event.inputs.build_number }}"
+          if [ -n "$INPUT_BUILD_NUMBER" ]; then
+            BUILD_NUM="$INPUT_BUILD_NUMBER"
           else
             BUILD_NUM=$((GITHUB_RUN_NUMBER + 10))
           fi
@@ -108,13 +130,17 @@ jobs:
           echo "Using iOS build number: $BUILD_NUM"
 
       - name: Build & Archive iOS App
+        if: steps.check.outputs.ready == 'true'
         env:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          SIGN_MODE: ${{ steps.signing.outputs.mode }}
+          PROFILE_NAME: ${{ steps.signing.outputs.profile_name }}
+          BUILD_NUM: ${{ steps.version.outputs.build_number }}
         run: |
-          if [ "${{ steps.signing.outputs.mode }}" = "manual" ]; then
-            flutter build ios --release --no-codesign --build-number="${{ steps.version.outputs.build_number }}"
+          flutter build ios --release --no-codesign --build-number="$BUILD_NUM"
+          if [ "$SIGN_MODE" = "manual" ]; then
             xcodebuild -workspace ios/Runner.xcworkspace \
               -scheme Runner \
               -configuration Release \
@@ -122,11 +148,10 @@ jobs:
               -archivePath "$RUNNER_TEMP/Runner.xcarchive" \
               DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
               CODE_SIGN_STYLE=Manual \
-              PROVISIONING_PROFILE_SPECIFIER="${{ steps.signing.outputs.profile_name }}" \
+              PROVISIONING_PROFILE_SPECIFIER="$PROFILE_NAME" \
               CODE_SIGN_IDENTITY="Apple Distribution" \
               archive
           else
-            flutter build ios --release --no-codesign --build-number="${{ steps.version.outputs.build_number }}"
             xcodebuild -workspace ios/Runner.xcworkspace \
               -scheme Runner \
               -configuration Release \
@@ -142,6 +167,7 @@ jobs:
           fi
 
       - name: Export IPA
+        if: steps.check.outputs.ready == 'true'
         env:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
@@ -149,17 +175,7 @@ jobs:
           PROFILE_NAME: ${{ steps.signing.outputs.profile_name }}
           SIGN_MODE: ${{ steps.signing.outputs.mode }}
         run: |
-          python3 -c 'import os, plistlib, pathlib
-mode = os.environ["SIGN_MODE"]
-plist = {"method": "app-store-connect", "teamID": os.environ["APPLE_TEAM_ID"], "uploadSymbols": True}
-if mode == "manual":
-    plist["signingStyle"] = "manual"
-    plist["provisioningProfiles"] = {"com.jobsinap.app": os.environ["PROFILE_NAME"]}
-else:
-    plist["signingStyle"] = "automatic"
-out = pathlib.Path(os.environ["RUNNER_TEMP"]) / "ExportOptions.plist"
-with open(out, "wb") as f:
-    plistlib.dump(plist, f)'
+          python3 -c 'import os, plistlib, pathlib; mode = os.environ["SIGN_MODE"]; plist = {"method": "app-store-connect", "teamID": os.environ["APPLE_TEAM_ID"], "uploadSymbols": True}; plist.update({"signingStyle": "manual", "provisioningProfiles": {"com.jobsinap.app": os.environ["PROFILE_NAME"]}} if mode == "manual" else {"signingStyle": "automatic"}); f = open(pathlib.Path(os.environ["RUNNER_TEMP"]) / "ExportOptions.plist", "wb"); plistlib.dump(plist, f); f.close()'
 
           if [ "$SIGN_MODE" = "manual" ]; then
             xcodebuild -exportArchive \
@@ -178,6 +194,7 @@ with open(out, "wb") as f:
           fi
 
       - name: Upload IPA to TestFlight
+        if: steps.check.outputs.ready == 'true'
         env:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
@@ -191,6 +208,7 @@ with open(out, "wb") as f:
             --apiIssuer "$ASC_ISSUER_ID"
 
       - name: Upload IPA artifact
+        if: steps.check.outputs.ready == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: jobsinap-ios-ipa
