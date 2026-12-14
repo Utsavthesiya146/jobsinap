@@ -57,3 +57,4 @@ android/key.properties
 *.mobileprovision
 *.base64.txt
 ios/ExportOptions.plist
+ios_signing/
