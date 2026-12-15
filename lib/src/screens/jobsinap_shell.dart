@@ -43,6 +43,7 @@ class _JobsinApShellState extends State<JobsinApShell>
   bool _autoLoginAttempted = false;
   bool _autoLoginInProgress = false;
   bool _userLoggedOut = false;
+  bool _earlyInjectedForLoad = false;
 
   @override
   void initState() {
@@ -82,11 +83,16 @@ class _JobsinApShellState extends State<JobsinApShell>
         NavigationDelegate(
           onProgress: (progress) {
             if (!mounted) return;
+            if (progress >= 75 && !_earlyInjectedForLoad) {
+              _earlyInjectedForLoad = true;
+              _injectPageEnhancements(controller, reportState: false);
+            }
             setState(() {
               _progress = progress / 100.0;
             });
           },
           onPageStarted: (url) {
+            _earlyInjectedForLoad = false;
             if (!mounted) return;
             setState(() {
               _hasError = false;
@@ -159,9 +165,13 @@ class _JobsinApShellState extends State<JobsinApShell>
 
   /// Injects footer-removal CSS, internal `_blank` handling, and login/logout
   /// detection hooks into the loaded page.
-  Future<void> _injectPageEnhancements(WebViewController controller) async {
+  Future<void> _injectPageEnhancements(
+    WebViewController controller, {
+    bool reportState = true,
+  }) async {
     const script = r'''
       (function() {
+        var shouldReportState = !!window.__japReportState;
         // 1. Position the 5-button glass tabbar cleanly above the bottom edge,
         //    keep only the copyright notice from the website footer, and enforce
         //    title capitalization on job headings.
@@ -169,6 +179,12 @@ class _JobsinApShellState extends State<JobsinApShell>
           var style = document.createElement('style');
           style.id = 'jap-app-style';
           style.textContent =
+            '.preloader, #preloader { ' +
+              'display: none !important; ' +
+              'opacity: 0 !important; ' +
+              'visibility: hidden !important; ' +
+              'pointer-events: none !important; ' +
+            '} ' +
             '.jap-mobile-glass-dock { ' +
               'left: 12px !important; ' +
               'right: 12px !important; ' +
@@ -260,6 +276,7 @@ class _JobsinApShellState extends State<JobsinApShell>
           document.head.appendChild(fallbackMarker);
           var coreCss = [
             ORIGIN + 'assets/css/bootstrap.min.css',
+            ORIGIN + 'assets/css/meanmenu.min.css',
             ORIGIN + 'assets/fonts/remixicon.css',
             ORIGIN + 'assets/css/style.css',
             ORIGIN + 'assets/css/responsive.css'
@@ -318,6 +335,22 @@ class _JobsinApShellState extends State<JobsinApShell>
           document.body.style.color = '#1e293b';
         }
 
+        // Fix relative/nested script paths (e.g. assets/js/custom.js on /register/candidate or /user/*).
+        var scripts = document.querySelectorAll('script[src]');
+        for (var sc = 0; sc < scripts.length; sc++) {
+          var sEl = scripts[sc];
+          var rawScriptSrc = sEl.getAttribute('src') || '';
+          var fixedScriptSrc = normalizeAssetUrl(rawScriptSrc);
+          if (fixedScriptSrc && fixedScriptSrc !== rawScriptSrc && !sEl.dataset.japScriptFixed) {
+            var newScript = document.createElement('script');
+            newScript.src = fixedScriptSrc;
+            newScript.async = false;
+            newScript.dataset.japScriptFixed = '1';
+            document.body.appendChild(newScript);
+            sEl.dataset.japScriptFixed = '1';
+          }
+        }
+
         // Ensure copyright year in footer displays 2026.
         var copyRow = document.querySelector('footer.jap-footer .pt-4.small');
         if (copyRow && copyRow.innerHTML.indexOf('2025') !== -1) {
@@ -349,6 +382,8 @@ class _JobsinApShellState extends State<JobsinApShell>
         for (var i = 0; i < forms.length; i++) {
           var form = forms[i];
           if (form.dataset.japAuthHooked) continue;
+          var rawAction = (form.getAttribute('action') || '').toLowerCase();
+          if (rawAction.indexOf('login') === -1) continue;
           var phoneInput = form.querySelector('input[name="phone"], input[name="company_phone"]');
           var passInput = form.querySelector('input[name="password"]');
           if (phoneInput && passInput) {
@@ -382,9 +417,9 @@ class _JobsinApShellState extends State<JobsinApShell>
         }
 
         // 4. Report current auth state to Flutter.
-        var hasLogout = !!document.querySelector('a[href*="logout" i]');
-        var hasLoginBtn = !!document.querySelector('.jap-mobile-glass-dock a[href$="/login"], a.btn-jap-glass[href$="/login"]');
-        if (window.JapAuthBridge) {
+        if (shouldReportState && window.JapAuthBridge) {
+          var hasLogout = !!document.querySelector('a[href*="logout" i]');
+          var hasLoginBtn = !!document.querySelector('.jap-mobile-glass-dock a[href$="/login"], a.btn-jap-glass[href$="/login"]');
           window.JapAuthBridge.postMessage(JSON.stringify({
             type: 'page_state',
             path: (window.location.pathname || '/').toLowerCase(),
@@ -395,7 +430,9 @@ class _JobsinApShellState extends State<JobsinApShell>
       })();
     ''';
     try {
-      await controller.runJavaScript(script);
+      await controller.runJavaScript(
+        'window.__japReportState = ${reportState ? 'true' : 'false'};\n$script',
+      );
     } catch (_) {
       // Ignore transient execution errors during rapid redirects.
     }

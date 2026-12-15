@@ -6,7 +6,7 @@ Official Flutter mobile wrapper for **https://jobsinap.com/** — keeps sessions
 - **App Name:** JobsinAP
 - **Bundle / Package ID:** `com.jobsinap.app`
 - **Live Sync URL:** `https://jobsinap.com/`
-- **Version:** `1.0.0+6` (`versionCode: 6`, `versionName: 1.0.0`)
+- **Version:** `1.0.0+7` (`versionCode: 7`, `versionName: 1.0.0`)
 
 ## Features
 - Real-time session & cookie sync with `https://jobsinap.com/`
