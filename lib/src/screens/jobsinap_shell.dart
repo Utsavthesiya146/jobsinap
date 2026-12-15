@@ -105,7 +105,8 @@ class _JobsinApShellState extends State<JobsinApShell>
           },
           onWebResourceError: (error) {
             if (error.isForMainFrame != true) return;
-            if (error.errorCode == -999) return;
+            final desc = error.description.toLowerCase();
+            if (error.errorCode == -999 || desc.contains('err_aborted')) return;
             if (!mounted) return;
             setState(() {
               _initialLoadDone = true;
@@ -118,6 +119,10 @@ class _JobsinApShellState extends State<JobsinApShell>
             final uri = Uri.tryParse(request.url);
             if (uri == null) {
               return NavigationDecision.navigate;
+            }
+            if (UrlRouter.shouldUpgradeToHttps(uri)) {
+              await _controller.loadRequest(uri.replace(scheme: 'https'));
+              return NavigationDecision.prevent;
             }
             if (UrlRouter.isInternalHost(uri) &&
                 uri.path.toLowerCase().contains('logout')) {
@@ -157,8 +162,9 @@ class _JobsinApShellState extends State<JobsinApShell>
   Future<void> _injectPageEnhancements(WebViewController controller) async {
     const script = r'''
       (function() {
-        // 1. Position the 5-button glass tabbar cleanly above the bottom edge and
-        //    keep only the copyright notice from the website footer.
+        // 1. Position the 5-button glass tabbar cleanly above the bottom edge,
+        //    keep only the copyright notice from the website footer, and enforce
+        //    title capitalization on job headings.
         if (!document.getElementById('jap-app-style')) {
           var style = document.createElement('style');
           style.id = 'jap-app-style';
@@ -180,8 +186,136 @@ class _JobsinApShellState extends State<JobsinApShell>
               'padding-top: 0 !important; ' +
               'justify-content: center !important; ' +
               'text-align: center !important; ' +
+            '} ' +
+            '.jap-ledger-title, .jap-ledger-title a, ' +
+            '.jap-job-title, .jap-job-title a, ' +
+            '.jap-cat-title, .jap-emp-title, ' +
+            '.jap-breadcrumb span:last-child { ' +
+              'text-transform: capitalize !important; ' +
             '}';
           (document.head || document.documentElement).appendChild(style);
+        }
+
+        // 1b. Title-case lowercase job titles while preserving uppercase acronyms.
+        function toSmartTitleCase(text) {
+          return text.replace(/\b([a-z])([a-z0-9]*)/g, function(_, first, rest) {
+            return first.toUpperCase() + rest;
+          });
+        }
+        var titleNodes = document.querySelectorAll('.jap-ledger-title a, .jap-job-title a, .jap-surface-card h1, .jap-breadcrumb span:last-child');
+        for (var t = 0; t < titleNodes.length; t++) {
+          var tn = titleNodes[t];
+          if (tn.childNodes.length === 1 && tn.childNodes[0].nodeType === 3) {
+            var orig = tn.textContent;
+            if (orig && orig.trim().length > 0) {
+              tn.textContent = toSmartTitleCase(orig);
+            }
+          }
+        }
+
+        // 1c. Repair relative/broken asset paths & http:// links (fixes post-login unstyled dashboard).
+        var ORIGIN = 'https://jobsinap.com/';
+        function normalizeAssetUrl(raw) {
+          if (!raw) return raw;
+          var trimmed = raw.trim();
+          if (trimmed.indexOf('http://jobsinap.com/') === 0 || trimmed.indexOf('http://www.jobsinap.com/') === 0) {
+            trimmed = trimmed.replace(/^http:\/\/(www\.)?jobsinap\.com\//i, ORIGIN);
+          }
+          var assetIdx = trimmed.indexOf('assets/');
+          if (assetIdx !== -1 && trimmed.indexOf(ORIGIN + 'assets/') !== 0) {
+            return ORIGIN + trimmed.substring(assetIdx);
+          }
+          if (/^(?:\.\.\/)*images\//i.test(trimmed)) {
+            return ORIGIN + trimmed.replace(/^(?:\.\.\/)+/, '');
+          }
+          return trimmed;
+        }
+
+        var links = document.querySelectorAll('link[rel="stylesheet"]');
+        var hasWorkingStylesheet = false;
+        var hasBrokenLegacyStylesheet = false;
+        var hasPremiumCss = false;
+        for (var l = 0; l < links.length; l++) {
+          var lk = links[l];
+          var rawHref = lk.getAttribute('href') || '';
+          if (rawHref.indexOf('jobsinap-premium.css') !== -1) {
+            hasPremiumCss = true;
+          }
+          var fixedHref = normalizeAssetUrl(rawHref);
+          if (fixedHref && fixedHref !== rawHref) {
+            var clone = lk.cloneNode(true);
+            clone.href = fixedHref;
+            lk.parentNode.replaceChild(clone, lk);
+            hasWorkingStylesheet = true;
+          } else if (lk.href && lk.href.indexOf('/stylesheets/') !== -1) {
+            hasBrokenLegacyStylesheet = true;
+          } else if (lk.sheet) {
+            hasWorkingStylesheet = true;
+          }
+        }
+
+        if (!hasPremiumCss && (hasBrokenLegacyStylesheet || !hasWorkingStylesheet) && !document.getElementById('jap-fallback-css')) {
+          var fallbackMarker = document.createElement('meta');
+          fallbackMarker.id = 'jap-fallback-css';
+          document.head.appendChild(fallbackMarker);
+          var coreCss = [
+            ORIGIN + 'assets/css/bootstrap.min.css',
+            ORIGIN + 'assets/fonts/remixicon.css',
+            ORIGIN + 'assets/css/style.css',
+            ORIGIN + 'assets/css/responsive.css'
+          ];
+          for (var c = 0; c < coreCss.length; c++) {
+            if (!document.querySelector('link[href="' + coreCss[c] + '"]')) {
+              var cssEl = document.createElement('link');
+              cssEl.rel = 'stylesheet';
+              cssEl.href = coreCss[c];
+              document.head.appendChild(cssEl);
+            }
+          }
+        }
+
+        var imgs = document.querySelectorAll('img');
+        for (var im = 0; im < imgs.length; im++) {
+          var img = imgs[im];
+          var rawSrc = img.getAttribute('src') || '';
+          var fixedSrc = normalizeAssetUrl(rawSrc);
+          if (fixedSrc && fixedSrc !== rawSrc) {
+            img.src = fixedSrc;
+          }
+          if (!img.dataset.japImgHooked) {
+            img.dataset.japImgHooked = '1';
+            img.addEventListener('error', function() {
+              var altText = (this.getAttribute('alt') || '').toLowerCase();
+              var curSrc = (this.getAttribute('src') || '').toLowerCase();
+              if ((altText.indexOf('logo') !== -1 || curSrc.indexOf('logo') !== -1) && curSrc.indexOf('logo2.png') === -1) {
+                this.src = ORIGIN + 'assets/images/logo2.png';
+              }
+            });
+          }
+          if (img.complete && img.naturalWidth === 0) {
+            var altL = (img.getAttribute('alt') || '').toLowerCase();
+            var srcL = (img.getAttribute('src') || '').toLowerCase();
+            if ((altL.indexOf('logo') !== -1 || srcL.indexOf('logo') !== -1) && srcL.indexOf('logo2.png') === -1) {
+              img.src = ORIGIN + 'assets/images/logo2.png';
+            }
+          }
+        }
+
+        // Upgrade http:// internal links & forms to https:// so cleartext traffic never blocks navigation.
+        var anchors = document.querySelectorAll('a[href^="http://jobsinap.com"], a[href^="http://www.jobsinap.com"]');
+        for (var a = 0; a < anchors.length; a++) {
+          anchors[a].href = anchors[a].href.replace(/^http:\/\//i, 'https://');
+        }
+        var httpForms = document.querySelectorAll('form[action^="http://jobsinap.com"], form[action^="http://www.jobsinap.com"]');
+        for (var hf = 0; hf < httpForms.length; hf++) {
+          httpForms[hf].action = httpForms[hf].action.replace(/^http:\/\//i, 'https://');
+        }
+
+        // Ensure Zoben light dashboard pages never inherit dark WebView canvas on transparent body.
+        var bodyBg = window.getComputedStyle(document.body).backgroundColor;
+        if (!hasPremiumCss && (!bodyBg || bodyBg === 'rgba(0, 0, 0, 0)' || bodyBg === 'transparent')) {
+          document.body.style.backgroundColor = '#ffffff';
+          document.body.style.color = '#1e293b';
         }
 
         // Ensure copyright year in footer displays 2026.

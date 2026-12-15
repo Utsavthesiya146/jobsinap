@@ -69,6 +69,10 @@ class UrlRouter {
     return false;
   }
 
+  /// Determines whether [uri] is an internal HTTP URL that should be upgraded to HTTPS.
+  static bool shouldUpgradeToHttps(Uri uri) =>
+      uri.scheme.toLowerCase() == 'http' && isInternalHost(uri);
+
   /// Classifies [uri] into in-app navigation, external launch, or file download.
   static UrlRouteAction classify(Uri uri) {
     final scheme = uri.scheme.toLowerCase();

@@ -64,6 +64,20 @@ void main() {
         UrlRouteAction.downloadExternal,
       );
     });
+    test('detects internal http URLs for https upgrade', () {
+      expect(
+        UrlRouter.shouldUpgradeToHttps(Uri.parse('http://jobsinap.com/jobs')),
+        isTrue,
+      );
+      expect(
+        UrlRouter.shouldUpgradeToHttps(Uri.parse('https://jobsinap.com/jobs')),
+        isFalse,
+      );
+      expect(
+        UrlRouter.shouldUpgradeToHttps(Uri.parse('http://example.com/')),
+        isFalse,
+      );
+    });
   });
 }
 
